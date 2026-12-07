@@ -1,4 +1,4 @@
-// Copyright 2016 The Prometheus Authors
+// Copyright The Prometheus Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -110,8 +110,7 @@ func TestReadyAndHealthy(t *testing.T) {
 		panic(fmt.Sprintf("Unable to start web listeners: %s", err))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() {
 		err := webHandler.Run(ctx, l, "")
 		if err != nil {
@@ -119,11 +118,9 @@ func TestReadyAndHealthy(t *testing.T) {
 		}
 	}()
 
-	// Give some time for the web goroutine to run since we need the server
-	// to be up before starting tests.
-	time.Sleep(5 * time.Second)
-
 	baseURL := "http://localhost" + port
+
+	waitForServerReady(t, baseURL, 5*time.Second)
 
 	resp, err := http.Get(baseURL + "/-/healthy")
 	require.NoError(t, err)
@@ -141,11 +138,32 @@ func TestReadyAndHealthy(t *testing.T) {
 		resp, err = http.Get(u)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		require.Equal(t, "false", resp.Header.Get("X-Prometheus-Stopping"))
 		cleanupTestResponse(t, resp)
 
 		resp, err = http.Head(u)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		require.Equal(t, "false", resp.Header.Get("X-Prometheus-Stopping"))
+		cleanupTestResponse(t, resp)
+	}
+
+	// Set to stopping
+	webHandler.SetReady(Stopping)
+
+	for _, u := range []string{
+		baseURL + "/-/ready",
+	} {
+		resp, err = http.Get(u)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		require.Equal(t, "true", resp.Header.Get("X-Prometheus-Stopping"))
+		cleanupTestResponse(t, resp)
+
+		resp, err = http.Head(u)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		require.Equal(t, "true", resp.Header.Get("X-Prometheus-Stopping"))
 		cleanupTestResponse(t, resp)
 	}
 
@@ -228,8 +246,7 @@ func TestRoutePrefix(t *testing.T) {
 	if err != nil {
 		panic(fmt.Sprintf("Unable to start web listeners: %s", err))
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() {
 		err := webHandler.Run(ctx, l, "")
 		if err != nil {
@@ -237,11 +254,9 @@ func TestRoutePrefix(t *testing.T) {
 		}
 	}()
 
-	// Give some time for the web goroutine to run since we need the server
-	// to be up before starting tests.
-	time.Sleep(5 * time.Second)
-
 	baseURL := "http://localhost" + port
+
+	waitForServerReady(t, baseURL+opts.RoutePrefix, 5*time.Second)
 
 	resp, err := http.Get(baseURL + opts.RoutePrefix + "/-/healthy")
 	require.NoError(t, err)
@@ -309,19 +324,60 @@ func TestDebugHandler(t *testing.T) {
 				Host:   "localhost.localdomain:9090",
 				Scheme: "http",
 			},
+			Version: &PrometheusVersion{},
 		}
 		handler := New(nil, opts)
 		handler.SetReady(Ready)
 
 		w := httptest.NewRecorder()
 
-		req, err := http.NewRequest(http.MethodGet, tc.url, nil)
+		req, err := http.NewRequest(http.MethodGet, tc.url, http.NoBody)
 
 		require.NoError(t, err)
 
 		handler.router.ServeHTTP(w, req)
 
 		require.Equal(t, tc.code, w.Code)
+	}
+}
+
+func TestGraphRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, url, location string
+	}{
+		{"/", "/graph", "/query"},
+		{"/", "/graph?g0.expr=up&g0.tab=0", "/query?g0.expr=up&g0.tab=0"},
+		{"/foo", "/foo/graph?g0.expr=up", "/foo/query?g0.expr=up"},
+		// The query string must not be path-cleaned: ".." segments in it
+		// would otherwise rewrite the redirect target to an arbitrary
+		// location, e.g. "/\evil.example", which browsers resolve as
+		// "//evil.example".
+		{"/", `/graph?/../\evil.example`, `/query?/../\evil.example`},
+		{"/foo", `/foo/graph?/../../\evil.example`, `/foo/query?/../../\evil.example`},
+		{"/foo", "/foo/graph?/../../bar", "/foo/query?/../../bar"},
+	} {
+		opts := &Options{
+			RoutePrefix:     tc.prefix,
+			ListenAddresses: []string{"somehost:9090"},
+			ExternalURL: &url.URL{
+				Host:   "localhost.localdomain:9090",
+				Scheme: "http",
+				Path:   tc.prefix,
+			},
+			Version: &PrometheusVersion{},
+		}
+		handler := New(nil, opts)
+		handler.SetReady(Ready)
+
+		w := httptest.NewRecorder()
+
+		req, err := http.NewRequest(http.MethodGet, tc.url, http.NoBody)
+		require.NoError(t, err)
+
+		handler.router.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusFound, w.Code)
+		require.Equal(t, tc.location, w.Header().Get("Location"))
 	}
 }
 
@@ -334,12 +390,13 @@ func TestHTTPMetrics(t *testing.T) {
 			Host:   "localhost.localdomain:9090",
 			Scheme: "http",
 		},
+		Version: &PrometheusVersion{},
 	})
 	getReady := func() int {
 		t.Helper()
 		w := httptest.NewRecorder()
 
-		req, err := http.NewRequest(http.MethodGet, "/-/ready", nil)
+		req, err := http.NewRequest(http.MethodGet, "/-/ready", http.NoBody)
 		require.NoError(t, err)
 
 		handler.router.ServeHTTP(w, req)
@@ -428,9 +485,9 @@ func TestShutdownWithStaleConnection(t *testing.T) {
 		close(closed)
 	}()
 
-	// Give some time for the web goroutine to run since we need the server
-	// to be up before starting tests.
-	time.Sleep(5 * time.Second)
+	baseURL := "http://localhost" + port
+
+	waitForServerReady(t, baseURL, 5*time.Second)
 
 	// Open a socket, and don't use it. This connection should then be closed
 	// after the ReadTimeout.
@@ -479,23 +536,19 @@ func TestHandleMultipleQuitRequests(t *testing.T) {
 		close(closed)
 	}()
 
-	// Give some time for the web goroutine to run since we need the server
-	// to be up before starting tests.
-	time.Sleep(5 * time.Second)
-
 	baseURL := opts.ExternalURL.Scheme + "://" + opts.ExternalURL.Host
+
+	waitForServerReady(t, baseURL, 5*time.Second)
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range 3 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			resp, err := http.Post(baseURL+"/-/quit", "", strings.NewReader(""))
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, resp.StatusCode)
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -549,8 +602,7 @@ func TestAgentAPIEndPoints(t *testing.T) {
 		panic(fmt.Sprintf("Unable to start web listeners: %s", err))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() {
 		err := webHandler.Run(ctx, l, "")
 		if err != nil {
@@ -558,16 +610,15 @@ func TestAgentAPIEndPoints(t *testing.T) {
 		}
 	}()
 
-	// Give some time for the web goroutine to run since we need the server
-	// to be up before starting tests.
-	time.Sleep(5 * time.Second)
 	baseURL := "http://localhost" + port + "/api/v1"
+
+	waitForServerReady(t, "http://localhost"+port, 5*time.Second)
 
 	// Test for non-available endpoints in the Agent mode.
 	for path, methods := range map[string][]string{
 		"/labels":                      {http.MethodGet, http.MethodPost},
 		"/label/:name/values":          {http.MethodGet},
-		"/series":                      {http.MethodGet, http.MethodPost, http.MethodDelete},
+		"/series":                      {http.MethodGet, http.MethodPost},
 		"/alertmanagers":               {http.MethodGet},
 		"/query":                       {http.MethodGet, http.MethodPost},
 		"/query_range":                 {http.MethodGet, http.MethodPost},
@@ -581,7 +632,7 @@ func TestAgentAPIEndPoints(t *testing.T) {
 		"/admin/tsdb/snapshot":         {http.MethodPost, http.MethodPut},
 	} {
 		for _, m := range methods {
-			req, err := http.NewRequest(m, baseURL+path, nil)
+			req, err := http.NewRequest(m, baseURL+path, http.NoBody)
 			require.NoError(t, err)
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
@@ -602,7 +653,7 @@ func TestAgentAPIEndPoints(t *testing.T) {
 		"/status/flags":       {http.MethodGet},
 	} {
 		for _, m := range methods {
-			req, err := http.NewRequest(m, baseURL+path, nil)
+			req, err := http.NewRequest(m, baseURL+path, http.NoBody)
 			require.NoError(t, err)
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
@@ -683,8 +734,7 @@ func TestMultipleListenAddresses(t *testing.T) {
 		panic(fmt.Sprintf("Unable to start web listener: %s", err))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() {
 		err := webHandler.Run(ctx, l, "")
 		if err != nil {
@@ -692,9 +742,7 @@ func TestMultipleListenAddresses(t *testing.T) {
 		}
 	}()
 
-	// Give some time for the web goroutine to run since we need the server
-	// to be up before starting tests.
-	time.Sleep(5 * time.Second)
+	waitForServerReady(t, "http://localhost"+port1, 5*time.Second)
 
 	// Set to ready.
 	webHandler.SetReady(Ready)
@@ -712,4 +760,25 @@ func TestMultipleListenAddresses(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		cleanupTestResponse(t, resp)
 	}
+}
+
+// Give some time for the web goroutine to run since we need the server
+// to be up before starting tests.
+func waitForServerReady(t *testing.T, baseURL string, timeout time.Duration) {
+	t.Helper()
+
+	interval := 100 * time.Millisecond
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(baseURL + "/-/healthy")
+		if resp != nil {
+			cleanupTestResponse(t, resp)
+		}
+		if err == nil && resp.StatusCode == http.StatusOK {
+			return
+		}
+		time.Sleep(interval)
+	}
+	t.Fatalf("Server did not become ready within %v", timeout)
 }

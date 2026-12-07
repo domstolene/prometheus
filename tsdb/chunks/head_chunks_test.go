@@ -1,4 +1,4 @@
-// Copyright 2020 The Prometheus Authors
+// Copyright The Prometheus Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -45,6 +45,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestChunkDiskMapper_WriteChunk_Chunk_IterateChunks(t *testing.T) {
+	t.Parallel()
 	hrw := createChunkDiskMapper(t, "")
 	defer func() {
 		require.NoError(t, hrw.Close())
@@ -181,6 +182,7 @@ func TestChunkDiskMapper_WriteChunk_Chunk_IterateChunks(t *testing.T) {
 // * The active file is not deleted even if the passed time makes it eligible to be deleted.
 // * Non-empty current file leads to creation of another file after truncation.
 func TestChunkDiskMapper_Truncate(t *testing.T) {
+	t.Parallel()
 	hrw := createChunkDiskMapper(t, "")
 	defer func() {
 		require.NoError(t, hrw.Close())
@@ -275,6 +277,7 @@ func TestChunkDiskMapper_Truncate(t *testing.T) {
 // This test exposes https://github.com/prometheus/prometheus/issues/7412 where the truncation
 // simply deleted all empty files instead of stopping once it encountered a non-empty file.
 func TestChunkDiskMapper_Truncate_PreservesFileSequence(t *testing.T) {
+	t.Parallel()
 	hrw := createChunkDiskMapper(t, "")
 	defer func() {
 		require.NoError(t, hrw.Close())
@@ -299,11 +302,13 @@ func TestChunkDiskMapper_Truncate_PreservesFileSequence(t *testing.T) {
 	emptyFile := func() {
 		t.Helper()
 
-		_, _, err := hrw.cut()
-		require.NoError(t, err)
+		// cut() names the file from the sequence passed by the caller, so
+		// advance it first, as getNextChunkRef does in production.
 		hrw.evtlPosMtx.Lock()
 		hrw.evtlPos.toNewFile()
+		_, _, err := hrw.cut(int(hrw.evtlPos.seq))
 		hrw.evtlPosMtx.Unlock()
+		require.NoError(t, err)
 	}
 
 	nonEmptyFile := func() {
@@ -359,6 +364,7 @@ func TestChunkDiskMapper_Truncate_PreservesFileSequence(t *testing.T) {
 }
 
 func TestChunkDiskMapper_Truncate_WriteQueueRaceCondition(t *testing.T) {
+	t.Parallel()
 	hrw := createChunkDiskMapper(t, "")
 	t.Cleanup(func() {
 		require.NoError(t, hrw.Close())
@@ -411,6 +417,7 @@ func TestChunkDiskMapper_Truncate_WriteQueueRaceCondition(t *testing.T) {
 // TestHeadReadWriter_TruncateAfterFailedIterateChunks tests for
 // https://github.com/prometheus/prometheus/issues/7753
 func TestHeadReadWriter_TruncateAfterFailedIterateChunks(t *testing.T) {
+	t.Parallel()
 	hrw := createChunkDiskMapper(t, "")
 	defer func() {
 		require.NoError(t, hrw.Close())
@@ -442,6 +449,7 @@ func TestHeadReadWriter_TruncateAfterFailedIterateChunks(t *testing.T) {
 }
 
 func TestHeadReadWriter_ReadRepairOnEmptyLastFile(t *testing.T) {
+	t.Parallel()
 	hrw := createChunkDiskMapper(t, "")
 
 	timeRange := 0
@@ -559,7 +567,7 @@ func randomChunk(t *testing.T) chunkenc.Chunk {
 	app, err := chunk.Appender()
 	require.NoError(t, err)
 	for range length {
-		app.Append(rand.Int63(), rand.Float64())
+		app.Append(0, rand.Int63(), rand.Float64())
 	}
 	return chunk
 }
@@ -579,5 +587,5 @@ func createChunk(t *testing.T, idx int, hrw *ChunkDiskMapper) (seriesRef HeadSer
 		close(awaitCb)
 	})
 	<-awaitCb
-	return
+	return seriesRef, chunkRef, mint, maxt, chunk, isOOO
 }

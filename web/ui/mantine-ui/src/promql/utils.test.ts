@@ -3,6 +3,7 @@ import {
   getNonParenNodeType,
   containsPlaceholders,
   nodeValueType,
+  maybeQuoteLabelName,
 } from "./utils";
 import { nodeType, valueType, binaryOperatorType } from "./ast";
 
@@ -118,6 +119,8 @@ describe("nodeValueType", () => {
           offset: 0,
           timestamp: null,
           startOrEnd: null,
+          anchored: false,
+          smoothed: false,
         },
         rhs: { type: nodeType.numberLiteral, val: "1" },
         matching: null,
@@ -138,6 +141,8 @@ describe("nodeValueType", () => {
           offset: 0,
           timestamp: null,
           startOrEnd: null,
+          anchored: false,
+          smoothed: false,
         },
         rhs: {
           type: nodeType.vectorSelector,
@@ -146,10 +151,25 @@ describe("nodeValueType", () => {
           offset: 0,
           timestamp: null,
           startOrEnd: null,
+          anchored: false,
+          smoothed: false,
         },
         matching: null,
         bool: false,
       })
     ).toBe(valueType.vector);
+  });
+});
+
+describe("maybeQuoteLabelName", () => {
+  it("does not quote valid PromQL label names", () => {
+    expect(maybeQuoteLabelName("job")).toBe("job");
+    expect(maybeQuoteLabelName("status_code")).toBe("status_code");
+  });
+
+  it("quotes and escapes label names with extended characters", () => {
+    expect(maybeQuoteLabelName("service.version")).toBe('"service.version"');
+    expect(maybeQuoteLabelName("team/name")).toBe('"team/name"');
+    expect(maybeQuoteLabelName('team"name')).toBe('"team\\"name"');
   });
 });

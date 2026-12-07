@@ -1,4 +1,4 @@
-// Copyright 2022 The Prometheus Authors
+// Copyright The Prometheus Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -28,6 +28,7 @@ import (
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
 	"github.com/prometheus/prometheus/tsdb/chunks"
+	"github.com/prometheus/prometheus/util/annotations"
 	"github.com/prometheus/prometheus/util/compression"
 )
 
@@ -301,9 +302,6 @@ func TestOOOHeadIndexReader_Series(t *testing.T) {
 			for _, headChunk := range []bool{false, true} {
 				t.Run(fmt.Sprintf("name=%s, permutation=%d, headChunk=%t", tc.name, perm, headChunk), func(t *testing.T) {
 					h, _ := newTestHead(t, 1000, compression.None, true)
-					defer func() {
-						require.NoError(t, h.Close())
-					}()
 					require.NoError(t, h.Init(0))
 
 					s1, _, _ := h.getOrCreate(s1ID, s1Lset, false)
@@ -389,7 +387,6 @@ func TestOOOHeadChunkReader_LabelValues(t *testing.T) {
 func testOOOHeadChunkReader_LabelValues(t *testing.T, scenario sampleTypeScenario) {
 	chunkRange := int64(2000)
 	head, _ := newTestHead(t, chunkRange, compression.None, true)
-	t.Cleanup(func() { require.NoError(t, head.Close()) })
 
 	ctx := context.Background()
 
@@ -493,13 +490,12 @@ func testOOOHeadChunkReader_Chunk(t *testing.T, scenario sampleTypeScenario) {
 	opts := DefaultOptions()
 	opts.OutOfOrderCapMax = 5
 	opts.OutOfOrderTimeWindow = 120 * time.Minute.Milliseconds()
-	opts.EnableNativeHistograms = true
 
 	s1 := labels.FromStrings("l", "v1")
 	minutes := func(m int64) int64 { return m * time.Minute.Milliseconds() }
 
 	t.Run("Getting a non existing chunk fails with not found error", func(t *testing.T) {
-		db := newTestDBWithOpts(t, opts)
+		db := newTestDB(t, withOpts(opts))
 
 		cr := NewHeadAndOOOChunkReader(db.head, 0, 1000, nil, nil, 0)
 		defer cr.Close()
@@ -838,7 +834,7 @@ func testOOOHeadChunkReader_Chunk(t *testing.T, scenario sampleTypeScenario) {
 
 	for _, tc := range tests {
 		t.Run(fmt.Sprintf("name=%s", tc.name), func(t *testing.T) {
-			db := newTestDBWithOpts(t, opts)
+			db := newTestDB(t, withOpts(opts))
 
 			app := db.Appender(context.Background())
 			s1Ref, _, err := scenario.appendFunc(app, s1, tc.firstInOrderSampleAt, tc.firstInOrderSampleAt/1*time.Minute.Milliseconds())
@@ -903,7 +899,6 @@ func testOOOHeadChunkReader_Chunk_ConsistentQueryResponseDespiteOfHeadExpanding(
 	opts := DefaultOptions()
 	opts.OutOfOrderCapMax = 5
 	opts.OutOfOrderTimeWindow = 120 * time.Minute.Milliseconds()
-	opts.EnableNativeHistograms = true
 
 	s1 := labels.FromStrings("l", "v1")
 	minutes := func(m int64) int64 { return m * time.Minute.Milliseconds() }
@@ -1008,7 +1003,7 @@ func testOOOHeadChunkReader_Chunk_ConsistentQueryResponseDespiteOfHeadExpanding(
 
 	for _, tc := range tests {
 		t.Run(fmt.Sprintf("name=%s", tc.name), func(t *testing.T) {
-			db := newTestDBWithOpts(t, opts)
+			db := newTestDB(t, withOpts(opts))
 
 			app := db.Appender(context.Background())
 			s1Ref, _, err := scenario.appendFunc(app, s1, tc.firstInOrderSampleAt, tc.firstInOrderSampleAt/1*time.Minute.Milliseconds())
@@ -1121,15 +1116,111 @@ func TestSortMetaByMinTimeAndMinRef(t *testing.T) {
 	}
 }
 
-func newTestDBWithOpts(t *testing.T, opts *Options) *DB {
-	dir := t.TempDir()
+// mockSearchQuerier is a minimal storage.Querier that also implements storage.Searcher.
+type mockSearchQuerier struct {
+	labelNames  []string
+	labelValues []string
+}
 
-	db, err := Open(dir, nil, nil, opts, nil)
-	require.NoError(t, err)
+func (*mockSearchQuerier) Select(context.Context, bool, *storage.SelectHints, ...*labels.Matcher) storage.SeriesSet {
+	return storage.EmptySeriesSet()
+}
 
-	t.Cleanup(func() {
-		require.NoError(t, db.Close())
+func (m *mockSearchQuerier) LabelValues(_ context.Context, _ string, _ *storage.LabelHints, _ ...*labels.Matcher) ([]string, annotations.Annotations, error) {
+	return m.labelValues, nil, nil
+}
+
+func (m *mockSearchQuerier) LabelNames(_ context.Context, _ *storage.LabelHints, _ ...*labels.Matcher) ([]string, annotations.Annotations, error) {
+	return m.labelNames, nil, nil
+}
+
+func (*mockSearchQuerier) Close() error { return nil }
+
+func (m *mockSearchQuerier) SearchLabelNames(_ context.Context, _ *storage.SearchHints, _ ...*labels.Matcher) storage.SearchResultSet {
+	results := make([]storage.SearchResult, len(m.labelNames))
+	for i, n := range m.labelNames {
+		results[i] = storage.SearchResult{Value: n, Score: 1.0}
+	}
+	return storage.NewSearchResultSetFromSlice(results, nil)
+}
+
+func (m *mockSearchQuerier) SearchLabelValues(_ context.Context, _ string, _ *storage.SearchHints, _ ...*labels.Matcher) storage.SearchResultSet {
+	results := make([]storage.SearchResult, len(m.labelValues))
+	for i, v := range m.labelValues {
+		results[i] = storage.SearchResult{Value: v, Score: 1.0}
+	}
+	return storage.NewSearchResultSetFromSlice(results, nil)
+}
+
+// mockSearchQuerierNoSearch is a storage.Querier that does not implement storage.Searcher.
+type mockSearchQuerierNoSearch struct{}
+
+func (mockSearchQuerierNoSearch) Select(context.Context, bool, *storage.SelectHints, ...*labels.Matcher) storage.SeriesSet {
+	return storage.EmptySeriesSet()
+}
+
+func (mockSearchQuerierNoSearch) LabelValues(context.Context, string, *storage.LabelHints, ...*labels.Matcher) ([]string, annotations.Annotations, error) {
+	return nil, nil, nil
+}
+
+func (mockSearchQuerierNoSearch) LabelNames(context.Context, *storage.LabelHints, ...*labels.Matcher) ([]string, annotations.Annotations, error) {
+	return nil, nil, nil
+}
+
+func (mockSearchQuerierNoSearch) Close() error { return nil }
+
+func TestHeadAndOOOQuerierSearch(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nil inner querier returns empty", func(t *testing.T) {
+		q := &HeadAndOOOQuerier{}
+		rs := q.SearchLabelNames(ctx, nil)
+		require.False(t, rs.Next())
+		require.NoError(t, rs.Err())
+		require.NoError(t, rs.Close())
+
+		rs = q.SearchLabelValues(ctx, "env", nil)
+		require.False(t, rs.Next())
+		require.NoError(t, rs.Err())
+		require.NoError(t, rs.Close())
 	})
 
-	return db
+	t.Run("delegates to inner searcher", func(t *testing.T) {
+		inner := &mockSearchQuerier{
+			labelNames:  []string{"env", "job"},
+			labelValues: []string{"prod", "dev"},
+		}
+		q := &HeadAndOOOQuerier{querier: inner}
+
+		rs := q.SearchLabelNames(ctx, nil)
+		var names []string
+		for rs.Next() {
+			names = append(names, rs.At().Value)
+		}
+		require.NoError(t, rs.Err())
+		require.NoError(t, rs.Close())
+		require.Equal(t, []string{"env", "job"}, names)
+
+		rs = q.SearchLabelValues(ctx, "env", nil)
+		var values []string
+		for rs.Next() {
+			values = append(values, rs.At().Value)
+		}
+		require.NoError(t, rs.Err())
+		require.NoError(t, rs.Close())
+		require.Equal(t, []string{"prod", "dev"}, values)
+	})
+
+	t.Run("non-searcher inner querier returns empty", func(t *testing.T) {
+		inner := mockSearchQuerierNoSearch{}
+		q := &HeadAndOOOQuerier{querier: inner}
+
+		rs := q.SearchLabelNames(ctx, nil)
+		require.False(t, rs.Next())
+		require.NoError(t, rs.Close())
+
+		rs = q.SearchLabelValues(ctx, "env", nil)
+		require.False(t, rs.Next())
+		require.NoError(t, rs.Close())
+	})
 }

@@ -1,29 +1,20 @@
-## Why running patched version of Prometheus?
+## Domstolene's Prometheus fork
 
-In version 3.0.0 or 3.0.1 Prometheus stopped accepting empty `Content-Type` when scraping metrics. Prometheus of course have configuration properties to set fallback scrape protogol, but this is no longer default. This is a problem when you use prometeus-operator on openshift since the configuration is locked down and the CRDs are locked in by `openshift-metrics`.
+This fork defaults to `PrometheusText0.0.4` for scrape jobs without a configured
+`fallback_scrape_protocol`. Lovisa's WildFly metrics endpoint can return metrics
+without a `Content-Type` header. An explicit fallback protocol still takes
+precedence.
 
-So in the `PLATTFORM-2288-set-a-global-fallback`-branch, branched from `v3.0.1`, I've implemented default fallback protocol again. 
+## Build the Linux amd64 container image
 
-## How to build
-
-First build the prometheus version with: 
+On a Linux amd64 build host, use Go 1.26.11 (the toolchain used for upstream
+v3.13.6) and pnpm to build the binaries and UI assets.
 
 ```bash
 make build
-```
-
-Create the docker build directory and copy the binaries there: 
-
-```bash
 mkdir -p .build/linux-amd64
 cp prometheus promtool .build/linux-amd64/
-```
-
-Then build the new docker image; change tag-version for new builds:
-
-```bash
-docker build -t ghcr.io/domstolene/prometheus:v3.0.1-DA .
-docker push ghcr.io/domstolene/prometheus:v3.0.1-DA
+docker build -t ghcr.io/domstolene/prometheus:v3.13.6-DA .
 ```
 
 ---
@@ -42,9 +33,9 @@ examples and guides.</p>
 [![Docker Pulls](https://img.shields.io/docker/pulls/prom/prometheus.svg?maxAge=604800)][hub]
 [![Go Report Card](https://goreportcard.com/badge/github.com/prometheus/prometheus)](https://goreportcard.com/report/github.com/prometheus/prometheus)
 [![CII Best Practices](https://bestpractices.coreinfrastructure.org/projects/486/badge)](https://bestpractices.coreinfrastructure.org/projects/486)
+[![govulncheck](https://github.com/prometheus/prometheus/actions/workflows/govulncheck.yml/badge.svg?event=schedule)](https://github.com/prometheus/prometheus/actions/workflows/govulncheck.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/prometheus/prometheus/badge)](https://securityscorecards.dev/viewer/?uri=github.com/prometheus/prometheus)
 [![CLOMonitor](https://img.shields.io/endpoint?url=https://clomonitor.io/api/projects/cncf/prometheus/badge)](https://clomonitor.io/projects/cncf/prometheus)
-[![Gitpod ready-to-code](https://img.shields.io/badge/Gitpod-ready--to--code-blue?logo=gitpod)](https://gitpod.io/#https://github.com/prometheus/prometheus)
 [![Fuzzing Status](https://oss-fuzz-build-logs.storage.googleapis.com/badges/prometheus.svg)](https://bugs.chromium.org/p/oss-fuzz/issues/list?sort=-opened&can=1&q=proj:prometheus)
 
 </div>
@@ -70,14 +61,14 @@ The features that distinguish Prometheus from other metrics and monitoring syste
 
 ## Install
 
-There are various ways of installing Prometheus.
+There are various ways to install Prometheus.
 
 ### Precompiled binaries
 
 Precompiled binaries for released versions are available in the
 [*download* section](https://prometheus.io/download/)
 on [prometheus.io](https://prometheus.io). Using the latest production release binary
-is the recommended way of installing Prometheus.
+is the recommended way to install Prometheus.
 See the [Installing](https://prometheus.io/docs/introduction/install/)
 chapter in the documentation for all the details.
 
@@ -95,11 +86,11 @@ Prometheus will now be reachable at <http://localhost:9090/>.
 
 ### Building from source
 
-To build Prometheus from source code, You need:
+To build Prometheus from source code, you need:
 
 * Go: Version specified in [go.mod](./go.mod) or greater.
 * NodeJS: Version specified in [.nvmrc](./web/ui/.nvmrc) or greater.
-* npm: Version 8 or greater (check with `npm --version` and [here](https://www.npmjs.com/)).
+* npm: Version 10 or greater (check with `npm --version` and [here](https://www.npmjs.com/)).
 
 Start by cloning the repository:
 
@@ -112,15 +103,15 @@ You can use the `go` tool to build and install the `prometheus`
 and `promtool` binaries into your `GOPATH`:
 
 ```bash
-GO111MODULE=on go install github.com/prometheus/prometheus/cmd/...
+go install github.com/prometheus/prometheus/cmd/...
 prometheus --config.file=your_config.yml
 ```
 
 *However*, when using `go install` to build Prometheus, Prometheus will expect to be able to
-read its web assets from local filesystem directories under `web/ui/static` and
-`web/ui/templates`. In order for these assets to be found, you will have to run Prometheus
-from the root of the cloned repository. Note also that these directories do not include the
-React UI unless it has been built explicitly using `make assets` or `make build`.
+read its web assets from local filesystem directories under `web/ui/static`. In order for
+these assets to be found, you will have to run Prometheus from the root of the cloned
+repository. Note also that this directory does not include the React UI unless it has been
+built explicitly using `make assets` or `make build`.
 
 An example of the above configuration file can be found [here.](https://github.com/prometheus/prometheus/blob/main/documentation/examples/prometheus.yml)
 
@@ -143,16 +134,31 @@ The Makefile provides several targets:
 
 ### Service discovery plugins
 
-Prometheus is bundled with many service discovery plugins.
-When building Prometheus from source, you can edit the [plugins.yml](./plugins.yml)
-file to disable some service discoveries. The file is a yaml-formatted list of go
-import path that will be built into the Prometheus binary.
+Prometheus is bundled with many service discovery plugins. You can customize
+which service discoveries are included in your build using Go build tags.
 
-After you have changed the file, you
-need to run `make build` again.
+To exclude service discoveries when building with `make build`, add the desired
+tags to the `.promu.yml` file under `build.tags.all`:
 
-If you are using another method to compile Prometheus, `make plugins` will
-generate the plugins file accordingly.
+```yaml
+build:
+    tags:
+        all:
+            - netgo
+            - builtinassets
+            - remove_all_sd           # Exclude all optional SDs
+            - enable_kubernetes_sd    # Re-enable only kubernetes
+```
+
+Then run `make build` as usual. Alternatively, when using `go build` directly:
+
+```bash
+go build -tags "remove_all_sd,enable_kubernetes_sd" ./cmd/prometheus
+```
+
+Available build tags:
+* `remove_all_sd` - Exclude all optional service discoveries (keeps file_sd, static_sd, and http_sd)
+* `enable_<name>_sd` - Re-enable a specific SD when using `remove_all_sd`
 
 If you add out-of-tree plugins, which we do not endorse at the moment,
 additional steps might be needed to adjust the `go.mod` and `go.sum` files. As
@@ -165,7 +171,6 @@ You can build a docker image locally with the following commands:
 ```bash
 make promu
 promu crossbuild -p linux/amd64
-make npm_licenses
 make common-docker-amd64
 ```
 
@@ -173,6 +178,15 @@ The `make docker` target is intended only for use in our CI system and will not
 produce a fully working image when run locally.
 
 ## Using Prometheus as a Go Library
+
+Within the Prometheus project, repositories such as [prometheus/common](https://github.com/prometheus/common) and
+[prometheus/client-golang](https://github.com/prometheus/client-golang) are designed as re-usable libraries.
+
+The [prometheus/prometheus](https://github.com/prometheus/prometheus) repository builds a stand-alone program and is not
+designed for use as a library. We are aware that people do use parts as such,
+and we do not put any deliberate inconvenience in the way, but we want you to be
+aware that no care has been taken to make it work well as a library. For instance,
+you may encounter errors that only surface when used as a library.
 
 ### Remote Write
 
