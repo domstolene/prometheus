@@ -24,4 +24,5 @@ jobs:
       - uses: bufbuild/buf-breaking-action@c57b3d842a5c3f3b454756ef65305a50a587c5ba # v1.1.4
         with:
           input: 'prompb'
-          against: 'https://github.com/prometheus/prometheus.git#branch=main,ref=HEAD,subdir=prompb'
+          # Check the fork against the upstream release it is based on.
+          against: 'https://github.com/prometheus/prometheus.git#tag=v3.13.6,subdir=prompb'
