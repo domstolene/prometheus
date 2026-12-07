@@ -1,7 +1,4 @@
-ARG DISTROLESS_ARCH="amd64"
-
-# Use DISTROLESS_ARCH for base image selection (handles armv7->arm mapping).
-FROM gcr.io/distroless/static-debian13:nonroot-${DISTROLESS_ARCH}
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 # Base image sets USER to 65532:65532 (nonroot user).
 
 ARG ARCH="amd64"
