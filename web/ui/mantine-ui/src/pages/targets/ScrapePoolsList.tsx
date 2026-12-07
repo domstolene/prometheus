@@ -10,10 +10,7 @@ import {
   Text,
 } from "@mantine/core";
 import { KVSearch } from "@nexucis/kvsearch";
-import {
-  IconAlertTriangle,
-  IconInfoCircle,
-} from "@tabler/icons-react";
+import { IconAlertTriangle, IconInfoCircle } from "@tabler/icons-react";
 import { useSuspenseAPIQuery } from "../../api/api";
 import { Target, TargetsResult } from "../../api/responseTypes/targets";
 import React, { FC, memo, useMemo } from "react";
@@ -212,6 +209,7 @@ const ScrapePoolList: FC<ScrapePoolListProp> = memo(
         <Accordion
           multiple
           variant="separated"
+          keepMounted={false}
           value={allPoolNames.filter((p) => !collapsedPools.includes(p))}
           onChange={(value) =>
             dispatch(
